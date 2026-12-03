@@ -1,3 +1,5 @@
+import tempfile
+import rasterio as rio
 import os
 
 import geopandas as gpd
@@ -250,3 +252,53 @@ def resample_raster(input_file, out_file, xres=None, yres=None, resample='biline
         raise RuntimeError(
             f"Failed to resample raster: {input_file} to {out_file}")
     ds = None
+
+
+def clip_raster(input_file, shapefile, out_file, dst_nodata=None):
+    """
+    Clip a raster using a shapefile or geojson file.
+    Args:
+        input_file (str): Path to the input raster file with tif extension.
+        shapefile (str): Path to the shapefile or geojson file used for clipping.
+        out_file (str): Path to the output clipped raster file.
+        dst_nodata (float, optional): NoData value for the output raster. Defaults to None.
+    """
+    with rio.open(input_file) as ds:
+        raster_crs = ds.crs
+        raster_nodata = ds.nodata
+    if raster_crs is None:
+        raise ValueError(f"Raster file {input_file} has no CRS.")
+
+    poly = gpd.read_file(shapefile)
+    if poly.empty:
+        raise ValueError(f"Shapefile {shapefile} contains no geometries.")
+    if poly.crs is None:
+        raise ValueError(f"Shapefile {shapefile} has no CRS.")
+    # remove invalid geometries
+    poly = poly[poly.geometry.notna() & ~poly.geometry.is_empty]
+    if poly.empty:
+        raise ValueError(
+            f"Shapefile {shapefile} contains no valid geometries.")
+    if poly.crs != raster_crs:
+        poly = poly.to_crs(raster_crs)
+    if dst_nodata is None:
+        dst_nodata = raster_nodata
+    with tempfile.TemporaryDirectory() as tmpdir:
+        temp_geojson = os.path.join(tmpdir, 'temp.geojson')
+        poly.to_file(temp_geojson)
+        options = {
+            "format": "GTiff",
+            "cutlineDSName": temp_geojson,
+            "cropToCutline": True,
+            "multithread": True,
+            "creationOptions": ["COMPRESS=LZW", "TILED=YES", "BIGTIFF=YES"],
+            "dstNodata": dst_nodata
+        }
+        if dst_nodata is not None:
+            options["dstNodata"] = dst_nodata
+        ds = gdal.Warp(out_file, input_file,
+                       options=gdal.WarpOptions(**options))
+        if ds is None:
+            raise RuntimeError(
+                f"Failed to clip raster: {input_file} with shapefile: {shapefile} to {out_file}")
+        ds = None
